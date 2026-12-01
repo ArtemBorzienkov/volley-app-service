@@ -356,12 +356,11 @@ export class OngoingService {
       updateOngoingConfigDto.rotationSeeding,
       event.config.rotationSeeding,
     );
-    // Round 1 was formed one way; switching would leave the next round regrouped by a rule the first
-    // one was never built for.
-    if (rotationSeeding !== event.config.rotationSeeding && event.rotation?.currentRound) {
-      throw new ConflictException(
-        'The first round is already generated; clear the schedule before changing how its groups are formed',
-      );
+    const seedingChanged = rotationSeeding !== event.config.rotationSeeding;
+    // Round 1's groups are built by this setting, so changing it once a result exists would rewrite
+    // games already played. Before that, round 1 is simply rebuilt the new way (below).
+    if (seedingChanged && event.games.some((game) => game.phase === 'rotation' && isGamePlayed(game))) {
+      throw new ConflictException('A result is already recorded; how the first round is formed can no longer change');
     }
     const soloOnlyRegistration =
       scheme === 'fullRotation'
@@ -408,6 +407,11 @@ export class OngoingService {
       courtsRestructured && scheme !== 'fullRotation' && event.games.some((game) => game.phase === 'group')
         ? this.planGroupSchedule(event, { scheme, groupCount, qualifiersPerGroup, gamesPerPair }, courts)
         : null;
+    // Planned before any write too: the roster check inside can refuse, and must leave nothing changed.
+    const reseededRoundOne =
+      seedingChanged && scheme === 'fullRotation' && event.rotation?.currentRound
+        ? this.seedFirstRotationRound({ ...event, config: { ...event.config, groupCount } }, rotationSeeding)
+        : null;
 
     await this.prisma.$transaction(async (tx) => {
       await tx.ongoingEventConfig.upsert({
@@ -445,6 +449,7 @@ export class OngoingService {
         await this.writeCourts(tx, id, courts);
       }
       if (rebuilt) await this.writeGroupSchedule(tx, id, rebuilt);
+      if (reseededRoundOne) await this.writeRotationRoundIn(tx, id, 1, reseededRoundOne);
     });
 
     return this.loadEvent(id);
@@ -978,7 +983,7 @@ export class OngoingService {
    * Groups for round 1, seeded by rating. The roster has to fill every group exactly: a group of
    * three or five has no three-fixture rotation, so a partial field cannot be scheduled at all.
    */
-  private seedFirstRotationRound(event: any): string[][] {
+  private seedFirstRotationRound(event: any, seeding: string = event.config.rotationSeeding): string[][] {
     const seats = this.rotationSeats(event.config);
 
     if (event.soloPlayers.length !== seats) {
@@ -993,7 +998,7 @@ export class OngoingService {
       // reading solo.player.playerStats would silently seed everyone at the 1000 default.
       event.soloPlayers.map((solo: any) => ({ playerId: solo.player.id, rating: solo.rating })),
       event.config.groupCount,
-      event.config.rotationSeeding,
+      seeding as RotationSeeding,
     );
   }
 
@@ -1006,48 +1011,54 @@ export class OngoingService {
     round: number,
     groups: string[][],
   ): Promise<OngoingEventResponseDto> {
-    await this.prisma.$transaction(async (tx) => {
-      // Games first: ongoing_game_players cascades from the game, so deleting the games clears the
-      // participants too.
-      await tx.ongoingGame.deleteMany({ where: { eventId, phase: 'rotation', round } });
-      await tx.ongoingRotationSlot.deleteMany({ where: { eventId, round } });
-
-      for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
-        for (const playerId of groups[groupIndex]) {
-          await tx.ongoingRotationSlot.create({ data: { eventId, playerId, round, groupIndex } });
-        }
-      }
-
-      let order = 0;
-      for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
-        for (const fixture of rotationFixtures(groups[groupIndex])) {
-          await tx.ongoingGame.create({
-            data: {
-              eventId,
-              team1Id: null,
-              team2Id: null,
-              team1Points: null,
-              team2Points: null,
-              round,
-              // One notional court per fixture in a round; the organiser reads them as a list.
-              court: order + 1,
-              order,
-              phase: 'rotation',
-              groupIndex,
-              sidePlayers: {
-                create: [
-                  ...fixture.side1.map((playerId) => ({ playerId, side: 1 })),
-                  ...fixture.side2.map((playerId) => ({ playerId, side: 2 })),
-                ],
-              },
-            },
-          });
-          order += 1;
-        }
-      }
-    });
-
+    await this.prisma.$transaction((tx) => this.writeRotationRoundIn(tx, eventId, round, groups));
     return this.loadEvent(eventId);
+  }
+
+  private async writeRotationRoundIn(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+    round: number,
+    groups: string[][],
+  ): Promise<void> {
+    // Games first: ongoing_game_players cascades from the game, so deleting the games clears the
+    // participants too.
+    await tx.ongoingGame.deleteMany({ where: { eventId, phase: 'rotation', round } });
+    await tx.ongoingRotationSlot.deleteMany({ where: { eventId, round } });
+
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+      for (const playerId of groups[groupIndex]) {
+        await tx.ongoingRotationSlot.create({ data: { eventId, playerId, round, groupIndex } });
+      }
+    }
+
+    let order = 0;
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+      for (const fixture of rotationFixtures(groups[groupIndex])) {
+        await tx.ongoingGame.create({
+          data: {
+            eventId,
+            team1Id: null,
+            team2Id: null,
+            team1Points: null,
+            team2Points: null,
+            round,
+            // One notional court per fixture in a round; the organiser reads them as a list.
+            court: order + 1,
+            order,
+            phase: 'rotation',
+            groupIndex,
+            sidePlayers: {
+              create: [
+                ...fixture.side1.map((playerId) => ({ playerId, side: 1 })),
+                ...fixture.side2.map((playerId) => ({ playerId, side: 2 })),
+              ],
+            },
+          },
+        });
+        order += 1;
+      }
+    }
   }
 
   /**

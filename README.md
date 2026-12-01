@@ -457,7 +457,9 @@ every game.
     so on. From round 2 on it is the usual promote/relegate.
 
   The response marks such a round `isBalanced: true` and gives each of its players
-  an `overallPlace`. `rotationSeeding` cannot change once round 1 exists (409).
+  an `overallPlace`. Changing `rotationSeeding` after round 1 is generated **rebuilds
+  round 1** (groups and fixtures) in the same transaction as the config, as long as
+  no rotation game has a result; once one does, the change is a 409.
 - **A round ends when all its games have results.** The top two of each group then
   go up and the bottom two go down; the ends of the ladder have nowhere to go, so
   the strongest group keeps its top two and the weakest keeps its bottom two. Every

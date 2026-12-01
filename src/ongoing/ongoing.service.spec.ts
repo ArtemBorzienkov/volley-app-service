@@ -3883,6 +3883,81 @@ describe('OngoingService fullRotation', () => {
       expect(writtenGroups()[0].slice().sort()).toEqual(['p1', 'p10', 'p2', 'p3']);
     });
 
+    describe('changing the seeding after round 1 is generated', () => {
+      const unplayedRoundOne = (seeding: string) => {
+        const event = balanced({
+          rotationSlots: slotsFor(1, [X, Y, Z]),
+          games: [X, Y, Z].flatMap((group, index) => gamesFor(1, index, group, [null, null, null])),
+        });
+        event.config.rotationSeeding = seeding;
+        return event;
+      };
+      const save = (rotationSeeding: string) =>
+        service.updateConfig(
+          'event-1',
+          { gamesPerPair: 1, scheme: 'fullRotation', groupCount: 3, rotationSeeding } as any,
+          CURRENT_USER,
+        );
+
+      // Nothing is played yet, so round 1 is simply rebuilt the new way.
+      it('rebuilds round 1 with the new grouping while no result exists', async () => {
+        load(unplayedRoundOne('balanced'));
+
+        await save('tiered');
+
+        expect(prisma.ongoingGame.deleteMany).toHaveBeenCalledWith({
+          where: { eventId: 'event-1', phase: 'rotation', round: 1 },
+        });
+        expect(prisma.ongoingRotationSlot.deleteMany).toHaveBeenCalledWith({ where: { eventId: 'event-1', round: 1 } });
+        expect(writtenGroups()).toEqual([
+          ['p1', 'p2', 'p3', 'p4'],
+          ['p5', 'p6', 'p7', 'p8'],
+          ['p9', 'p10', 'p11', 'p12'],
+        ]);
+        expect(prisma.ongoingGame.create).toHaveBeenCalledTimes(9);
+      });
+
+      it('rebuilds the other way too', async () => {
+        load(unplayedRoundOne('tiered'));
+
+        await save('balanced');
+
+        expect(writtenGroups()).toEqual([X, Y, Z]);
+      });
+
+      // One transaction, so the setting and the round it describes cannot disagree.
+      it('saves the setting and the rebuilt round together', async () => {
+        load(unplayedRoundOne('balanced'));
+
+        await save('tiered');
+
+        expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(prisma.ongoingEventConfig.upsert.mock.calls[0][0].update.rotationSeeding).toBe('tiered');
+      });
+
+      it('leaves round 1 alone when the seeding does not change', async () => {
+        load(unplayedRoundOne('balanced'));
+
+        await save('balanced');
+
+        expect(prisma.ongoingRotationSlot.create).not.toHaveBeenCalled();
+        expect(prisma.ongoingGame.deleteMany).not.toHaveBeenCalled();
+      });
+
+      // A played game would be rewritten by regrouping — that result belongs to the old groups.
+      it('refuses once a result is recorded, changing nothing', async () => {
+        const event = unplayedRoundOne('balanced');
+        event.games[0].team1Points = 21;
+        event.games[0].team2Points = 15;
+        load(event);
+
+        await expect(save('tiered')).rejects.toThrow(
+          'A result is already recorded; how the first round is formed can no longer change',
+        );
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      });
+    });
+
     it('marks round 1 balanced and gives each player an overall place', async () => {
       load(playedBalancedRoundOne());
 
@@ -4341,28 +4416,6 @@ describe('OngoingService fullRotation config', () => {
     await expect(updateWith({ groupCount: 2, rotationSeeding: 'random' })).rejects.toThrow(
       new BadRequestException('rotationSeeding must be one of: tiered, balanced'),
     );
-  });
-
-  // Round 1 was formed one way; regrouping it by the other rule would not make sense.
-  it('refuses to change the seeding once round 1 exists', async () => {
-    prisma.ongoingEvent.findUnique = jest.fn(async () => {
-      const row: any = eventRow({
-        rotationSlots: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'].map((playerId, index) => ({
-          id: `s${index}`,
-          playerId,
-          round: 1,
-          groupIndex: index < 4 ? 0 : 1,
-          player: { id: playerId, name: playerId, avatar: null, playerStats: { rank: 1000 } },
-        })),
-      });
-      row.config = { ...row.config, scheme: 'fullRotation', groupCount: 2 };
-      return row;
-    });
-
-    await expect(updateWith({ groupCount: 2, rotationSeeding: 'balanced' })).rejects.toThrow(
-      /clear the schedule before changing how its groups are formed/,
-    );
-    expect(prisma.ongoingEventConfig.upsert).not.toHaveBeenCalled();
   });
 
   it('forces solo registration on, since players are the entry unit', async () => {
