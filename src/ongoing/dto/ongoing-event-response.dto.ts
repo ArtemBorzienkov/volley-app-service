@@ -65,6 +65,8 @@ export class OngoingEventConfigResponseDto {
   groupCount: number;
   qualifiersPerGroup: number | null;
   rotationRounds: number;
+  /** fullRotation only: `tiered` (round 1 is already a ladder) or `balanced` (equal groups first). */
+  rotationSeeding: string;
   visibility: string;
   allowSoloRegistration: boolean;
   soloOnlyRegistration: boolean;
@@ -82,6 +84,11 @@ export class OngoingRotationStandingDto {
   pointsFor: number;
   pointsAgainst: number;
   pointsDiff: number;
+  /**
+   * A balanced round only: the player's place across every group, which decides the group they join
+   * next round (places 1–4 the strongest group, and so on). Absent on a ladder round.
+   */
+  overallPlace?: number;
 }
 
 export class OngoingRotationGroupDto {
@@ -92,6 +99,8 @@ export class OngoingRotationGroupDto {
 export class OngoingRotationRoundDto {
   round: number;
   isComplete: boolean;
+  /** Equal-strength groups (a balanced round 1): no up/down — the next round regroups by overallPlace. */
+  isBalanced: boolean;
   groups: OngoingRotationGroupDto[];
 }
 

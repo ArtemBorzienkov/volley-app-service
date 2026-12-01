@@ -446,17 +446,28 @@ every game.
   is why a rotation game is exempt from the "both teams must be known" guard on
   `PATCH /ongoing/games/:gameId`.
 - **Round 1 is seeded by rating** (`PlayerStats.rank`, ties broken on `playerId` so
-  a re-seed is deterministic): strongest four into group 0, which is the strongest
-  rung of the ladder.
+  a re-seed is deterministic), in one of two ways set by `rotationSeeding`:
+  - `tiered` (default) — the strongest four into group 0, which is the strongest
+    rung of the ladder; the next four into group 1, and so on.
+  - `balanced` — a snake draft (1-2-3, then 3-2-1, …) so every group gets one
+    player of each strength band and the groups are equally strong. The ladder is
+    then built from round 1's **results**: `rankAcrossGroups` orders everyone by
+    place in their group, then wins, point difference and the lower rating, and
+    `regroupByOverallRank` makes the best four group 0, the next four group 1, and
+    so on. From round 2 on it is the usual promote/relegate.
+
+  The response marks such a round `isBalanced: true` and gives each of its players
+  an `overallPlace`. `rotationSeeding` cannot change once round 1 exists (409).
 - **A round ends when all its games have results.** The top two of each group then
   go up and the bottom two go down; the ends of the ladder have nowhere to go, so
   the strongest group keeps its top two and the weakest keeps its bottom two. Every
   group still holds four afterwards.
 - **`rotationRounds`** (default `3`) is how many rounds run. After the last one the
   strongest group's table is the result, and `rotation.finalStandings` lists every
-  player — strongest group first, each group in its finishing order.
+  player — strongest group first, each group in its finishing order. (A one-round
+  `balanced` tournament has no strongest group, so its order is `overallPlace`.)
 - **Standings are computed, never stored.** `rankGroupPlayers` orders a group by
-  wins, then point difference, then points scored, then `playerId`; a corrected
+  wins, then point difference, then the lower rating, then `playerId`; a corrected
   score reshuffles the tables immediately.
 
 The pure logic lives in [`src/ongoing/rotation.ts`](src/ongoing/rotation.ts) with

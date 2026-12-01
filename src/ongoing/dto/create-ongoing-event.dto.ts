@@ -45,6 +45,11 @@ export class CreateOngoingEventDto {
   @IsInt()
   rotationRounds?: number;
 
+  /** fullRotation only: how round 1's groups are formed — `tiered` (default) or `balanced`. */
+  @IsOptional()
+  @IsString()
+  rotationSeeding?: string;
+
   @IsOptional()
   @IsString()
   visibility?: string;

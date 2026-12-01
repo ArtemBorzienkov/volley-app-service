@@ -14,6 +14,18 @@ export const ROTATION_MOVERS = 2;
 export const ROTATION_MIN_GROUPS = 2;
 export const ROTATION_MAX_GROUPS = 3;
 
+/**
+ * How round 1's groups are formed. `tiered`: a strength ladder from the start — the strongest four
+ * are group 1. `balanced`: every group is equally strong, and the ladder is built from round 1's
+ * results instead of from ratings.
+ */
+export const ROTATION_SEEDINGS = ['tiered', 'balanced'] as const;
+export type RotationSeeding = (typeof ROTATION_SEEDINGS)[number];
+export const DEFAULT_ROTATION_SEEDING: RotationSeeding = 'tiered';
+
+/** A balanced round 1 is not a ladder, so it is followed by a regroup rather than promote/relegate. */
+export const isBalancedRound = (seeding: string, round: number): boolean => seeding === 'balanced' && round === 1;
+
 export interface RotationFixture {
   side1: [string, string];
   side2: [string, string];
@@ -55,14 +67,17 @@ export const rotationFixtures = (groupPlayerIds: string[]): RotationFixture[] =>
 };
 
 /**
- * Strongest players into the strongest group. The promote/relegate rule only means anything if
- * group 0 starts as the strongest, so seeding is by rating rather than shuffled.
+ * Round 1's groups, by rating. Ties break on playerId so a re-seed of the same roster produces the
+ * same groups.
  *
- * Ties break on playerId so a re-seed of the same roster produces the same groups.
+ * `tiered` puts the strongest four into group 0 — promote/relegate only means anything if group 0
+ * starts as the strongest. `balanced` deals the field out in a snake (1-2-3, 3-2-1, …) so each group
+ * gets one player of every strength band and no group always takes the better one of a band.
  */
 export const seedIntoGroups = (
   players: Array<{ playerId: string; rating: number }>,
   groupCount: number,
+  seeding: RotationSeeding = DEFAULT_ROTATION_SEEDING,
 ): string[][] => {
   const expected = groupCount * ROTATION_GROUP_SIZE;
   if (players.length !== expected) {
@@ -74,11 +89,60 @@ export const seedIntoGroups = (
     return one.playerId < two.playerId ? -1 : 1;
   });
 
-  const groups: string[][] = [];
-  for (let index = 0; index < groupCount; index += 1) {
-    groups.push(sorted.slice(index * ROTATION_GROUP_SIZE, (index + 1) * ROTATION_GROUP_SIZE).map((p) => p.playerId));
+  if (seeding === 'balanced') {
+    const groups: string[][] = Array.from({ length: groupCount }, () => []);
+    sorted.forEach((player, index) => {
+      const band = Math.floor(index / groupCount);
+      const position = index % groupCount;
+      groups[band % 2 === 0 ? position : groupCount - 1 - position].push(player.playerId);
+    });
+    return groups;
   }
-  return groups;
+
+  return chunkIntoGroups(
+    sorted.map((player) => player.playerId),
+    groupCount,
+  );
+};
+
+const chunkIntoGroups = (orderedPlayerIds: string[], groupCount: number): string[][] =>
+  Array.from({ length: groupCount }, (_, index) =>
+    orderedPlayerIds.slice(index * ROTATION_GROUP_SIZE, (index + 1) * ROTATION_GROUP_SIZE),
+  );
+
+/**
+ * Everyone from groups of equal strength in one order: place in their group first — every group
+ * winner ahead of every runner-up — then wins, point difference and, as inside a group, the lower
+ * rating; playerId settles a full tie.
+ *
+ * `rankedGroups` holds each group's rows already in finishing order.
+ */
+export const rankAcrossGroups = (rankedGroups: RotationStandingRow[][]): RotationStandingRow[] =>
+  rankedGroups
+    .flatMap((group) => group.map((row, index) => ({ row, place: index + 1 })))
+    .sort((one, two) => {
+      if (one.place !== two.place) return one.place - two.place;
+      if (two.row.wins !== one.row.wins) return two.row.wins - one.row.wins;
+      if (two.row.pointsDiff !== one.row.pointsDiff) return two.row.pointsDiff - one.row.pointsDiff;
+      if (one.row.rating !== two.row.rating) return one.row.rating - two.row.rating;
+      return one.row.playerId < two.row.playerId ? -1 : 1;
+    })
+    .map(({ row }) => row);
+
+/**
+ * After a balanced round 1: the strength ladder is built from its results — the best four overall
+ * form group 0 (strongest), the next four group 1, and so on.
+ */
+export const regroupByOverallRank = (rankedGroups: RotationStandingRow[][]): string[][] => {
+  for (const group of rankedGroups) {
+    if (group.length !== ROTATION_GROUP_SIZE) {
+      throw new Error(`Every rotation group must hold ${ROTATION_GROUP_SIZE} players before advancing`);
+    }
+  }
+  return chunkIntoGroups(
+    rankAcrossGroups(rankedGroups).map((row) => row.playerId),
+    rankedGroups.length,
+  );
 };
 
 /**

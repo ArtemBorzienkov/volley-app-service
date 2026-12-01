@@ -176,6 +176,9 @@ model OngoingEventConfig {
   qualifiersPerGroup Int?   @map("qualifiers_per_group")
   // fullRotation only: how many promote/relegate rounds the event runs before the podium is taken.
   rotationRounds     Int    @default(3) @map("rotation_rounds")
+  // fullRotation only: how round 1's groups are formed — "tiered" (a ladder by rating) or "balanced"
+  // (equal groups; the ladder is built from round 1's results).
+  rotationSeeding    String @default("tiered") @map("rotation_seeding")
 
   visibility            String  @default("public")
   allowSoloRegistration Boolean @default(false) @map("allow_solo_registration")

@@ -18,13 +18,20 @@ import { UpdateOngoingGameScoreDto } from './dto/update-ongoing-game-score.dto';
 import { AddSoloPlayerDto, FormTeamsFromSoloDto } from './dto/solo-registration.dto';
 import {
   applyPromotionRelegation,
+  isBalancedRound,
+  rankAcrossGroups,
   rankGroupPlayers,
+  regroupByOverallRank,
   rotationFixtures,
   seedIntoGroups,
+  DEFAULT_ROTATION_SEEDING,
+  ROTATION_SEEDINGS,
+  type RotationSeeding,
   ROTATION_GROUP_SIZE,
   ROTATION_MAX_GROUPS,
   ROTATION_MIN_GROUPS,
   type RotationGameResult,
+  type RotationStandingRow,
 } from './rotation';
 import {
   OngoingEventListItemDto,
@@ -205,6 +212,10 @@ export class OngoingService {
       rotationRounds: createOngoingEventDto.rotationRounds,
     });
     const visibility = this.normaliseVisibility(createOngoingEventDto.visibility);
+    const rotationSeeding = this.normaliseRotationSeeding(
+      createOngoingEventDto.rotationSeeding,
+      DEFAULT_ROTATION_SEEDING,
+    );
     const courts =
       createOngoingEventDto.courts === undefined ? DEFAULT_COURTS : normaliseCourts(createOngoingEventDto.courts);
     // fullRotation registers players, not pairs, so its entry path is the solo one — the flag is not
@@ -278,6 +289,7 @@ export class OngoingService {
           groupCount,
           qualifiersPerGroup,
           rotationRounds,
+          rotationSeeding,
           visibility,
           allowSoloRegistration,
           soloOnlyRegistration,
@@ -340,6 +352,17 @@ export class OngoingService {
       rotationRounds: updateOngoingConfigDto.rotationRounds,
     });
     const visibility = this.normaliseVisibility(updateOngoingConfigDto.visibility);
+    const rotationSeeding = this.normaliseRotationSeeding(
+      updateOngoingConfigDto.rotationSeeding,
+      event.config.rotationSeeding,
+    );
+    // Round 1 was formed one way; switching would leave the next round regrouped by a rule the first
+    // one was never built for.
+    if (rotationSeeding !== event.config.rotationSeeding && event.rotation?.currentRound) {
+      throw new ConflictException(
+        'The first round is already generated; clear the schedule before changing how its groups are formed',
+      );
+    }
     const soloOnlyRegistration =
       scheme === 'fullRotation'
         ? true
@@ -397,6 +420,7 @@ export class OngoingService {
           groupCount,
           qualifiersPerGroup,
           rotationRounds,
+          rotationSeeding,
           visibility,
           allowSoloRegistration,
           soloOnlyRegistration,
@@ -409,6 +433,7 @@ export class OngoingService {
           groupCount,
           qualifiersPerGroup,
           rotationRounds,
+          rotationSeeding,
           visibility,
           allowSoloRegistration,
           soloOnlyRegistration,
@@ -968,6 +993,7 @@ export class OngoingService {
       // reading solo.player.playerStats would silently seed everyone at the 1000 default.
       event.soloPlayers.map((solo: any) => ({ playerId: solo.player.id, rating: solo.rating })),
       event.config.groupCount,
+      event.config.rotationSeeding,
     );
   }
 
@@ -1058,12 +1084,30 @@ export class OngoingService {
       throw new ConflictException('The current round has no group tables to advance from');
     }
 
-    const rankedGroups = table.groups
-      .slice()
-      .sort((one, two) => one.groupIndex - two.groupIndex)
-      .map((group) => group.standings.map((row) => row.player.id));
+    const orderedGroups = table.groups.slice().sort((one, two) => one.groupIndex - two.groupIndex);
+
+    // A balanced round 1 has no ladder to move along: its results build the ladder instead.
+    if (isBalancedRound(event.config.rotationSeeding, currentRound)) {
+      const tables = orderedGroups.map((group) => group.standings.map((row) => this.toStandingRow(row)));
+      return this.writeRotationRound(id, currentRound + 1, regroupByOverallRank(tables));
+    }
+
+    const rankedGroups = orderedGroups.map((group) => group.standings.map((row) => row.player.id));
 
     return this.writeRotationRound(id, currentRound + 1, applyPromotionRelegation(rankedGroups));
+  }
+
+  private toStandingRow(row: OngoingRotationStandingDto): RotationStandingRow {
+    return {
+      playerId: row.player.id,
+      rating: row.rating,
+      played: row.played,
+      wins: row.wins,
+      losses: row.losses,
+      pointsFor: row.pointsFor,
+      pointsAgainst: row.pointsAgainst,
+      pointsDiff: row.pointsDiff,
+    };
   }
 
   private rotationSeats(config: { groupCount: number }): number {
@@ -1506,6 +1550,15 @@ export class OngoingService {
     return [...new Set(value as string[])];
   }
 
+  // Omitted = what is stored (or the default on create), so an older client cannot reset it.
+  private normaliseRotationSeeding(value: unknown, current: string): RotationSeeding {
+    if (value === undefined || value === null) return current as RotationSeeding;
+    if (!ROTATION_SEEDINGS.includes(value as RotationSeeding)) {
+      throw new BadRequestException(`rotationSeeding must be one of: ${ROTATION_SEEDINGS.join(', ')}`);
+    }
+    return value as RotationSeeding;
+  }
+
   private normaliseBooleanFlag(value: boolean | undefined | null, field: string): boolean {
     if (value === undefined || value === null) return false;
     if (typeof value !== 'boolean') {
@@ -1786,6 +1839,7 @@ export class OngoingService {
           event.config && event.config.rotationRounds !== undefined
             ? event.config.rotationRounds
             : DEFAULT_ROTATION_ROUNDS,
+        rotationSeeding: event.config?.rotationSeeding ?? DEFAULT_ROTATION_SEEDING,
         visibility: event.config && event.config.visibility !== undefined ? event.config.visibility : 'public',
         allowSoloRegistration:
           event.config && event.config.allowSoloRegistration !== undefined ? event.config.allowSoloRegistration : false,
@@ -1865,15 +1919,27 @@ export class OngoingService {
       pointsDiff: row.pointsDiff,
     });
 
+    const seeding = event.config.rotationSeeding ?? DEFAULT_ROTATION_SEEDING;
     const rounds: OngoingRotationRoundDto[] = [];
     for (let round = 1; round <= currentRound; round += 1) {
       const roundGames = (event.games || []).filter((game: any) => game.phase === 'rotation' && game.round === round);
+      const ranked = this.rankRotationRound(event, round);
+      const isBalanced = isBalancedRound(seeding, round);
+      const overallPlace = new Map(
+        isBalanced
+          ? rankAcrossGroups(ranked.map((group) => group.standings)).map((row, index) => [row.playerId, index + 1])
+          : [],
+      );
       rounds.push({
         round,
         isComplete: roundGames.length > 0 && roundGames.every((game: any) => isGamePlayed(game)),
-        groups: this.rankRotationRound(event, round).map((group) => ({
+        isBalanced,
+        groups: ranked.map((group) => ({
           groupIndex: group.groupIndex,
-          standings: group.standings.map(toStandingDto),
+          standings: group.standings.map((row, index) => ({
+            ...toStandingDto(row, index),
+            ...(isBalanced ? { overallPlace: overallPlace.get(row.playerId) } : {}),
+          })),
         })),
       });
     }
@@ -1881,14 +1947,19 @@ export class OngoingService {
     const lastRound = rounds[rounds.length - 1];
     const isFinished = currentRound >= totalRounds && Boolean(lastRound?.isComplete);
 
-    // Strongest group first, each group in its own finishing order — so the winner of group 1 is
-    // the winner of the tournament.
+    // A ladder round: strongest group first, each group in its own finishing order — so the winner of
+    // group 1 wins the tournament. A balanced round has no strongest group, so its overall order is
+    // the result (a one-round balanced tournament ends there).
     const finalStandings = isFinished
-      ? lastRound.groups
-          .slice()
-          .sort((one, two) => one.groupIndex - two.groupIndex)
-          .flatMap((group) => group.standings)
-          .map((row, index) => ({ ...row, place: index + 1 }))
+      ? (lastRound.isBalanced
+          ? lastRound.groups
+              .flatMap((group) => group.standings)
+              .sort((one, two) => (one.overallPlace ?? 0) - (two.overallPlace ?? 0))
+          : lastRound.groups
+              .slice()
+              .sort((one, two) => one.groupIndex - two.groupIndex)
+              .flatMap((group) => group.standings)
+        ).map(({ overallPlace: _overallPlace, ...row }, index) => ({ ...row, place: index + 1 }))
       : [];
 
     return { totalRounds, currentRound, isFinished, rounds, finalStandings };

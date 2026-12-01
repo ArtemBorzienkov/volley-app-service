@@ -122,6 +122,7 @@ describe('OngoingService', () => {
               groupCount: 1,
               qualifiersPerGroup: null,
               rotationRounds: 3,
+              rotationSeeding: 'tiered',
               visibility: 'public',
               allowSoloRegistration: false,
               soloOnlyRegistration: false,
@@ -183,6 +184,7 @@ describe('OngoingService', () => {
         groupCount: 1,
         qualifiersPerGroup: null,
         rotationRounds: 3,
+        rotationSeeding: 'tiered',
       });
       expect(result.teams).toEqual([]);
       expect(result.games).toEqual([]);
@@ -238,6 +240,7 @@ describe('OngoingService', () => {
           groupCount: 1,
           qualifiersPerGroup: null,
           rotationRounds: 3,
+          rotationSeeding: 'tiered',
           visibility: 'public',
           allowSoloRegistration: false,
           soloOnlyRegistration: false,
@@ -250,6 +253,7 @@ describe('OngoingService', () => {
           groupCount: 1,
           qualifiersPerGroup: null,
           rotationRounds: 3,
+          rotationSeeding: 'tiered',
           visibility: 'public',
           allowSoloRegistration: false,
           soloOnlyRegistration: false,
@@ -1966,6 +1970,7 @@ describe('OngoingService', () => {
         groupCount: 1,
         qualifiersPerGroup: null,
         rotationRounds: 3,
+        rotationSeeding: 'tiered',
         visibility: 'public',
         allowSoloRegistration: false,
         soloOnlyRegistration: false,
@@ -2441,6 +2446,7 @@ describe('OngoingService', () => {
               groupCount: 1,
               qualifiersPerGroup: null,
               rotationRounds: 3,
+              rotationSeeding: 'tiered',
               visibility: 'public',
               allowSoloRegistration: false,
               soloOnlyRegistration: false,
@@ -3787,6 +3793,154 @@ describe('OngoingService fullRotation', () => {
     service = module.get<OngoingService>(OngoingService);
   });
 
+  describe('balanced seeding', () => {
+    // The snake of twelve players rated p1 (strongest) down to p12.
+    const X = ['p1', 'p6', 'p7', 'p12'];
+    const Y = ['p2', 'p5', 'p8', 'p11'];
+    const Z = ['p3', 'p4', 'p9', 'p10'];
+    const sweep: Array<[number, number]> = [
+      [21, 15],
+      [21, 15],
+      [21, 15],
+    ];
+
+    const balanced = (overrides: Record<string, unknown> = {}) => {
+      const event: any = buildEvent({ soloPlayers: soloRoster(12), ...overrides });
+      event.config = { ...event.config, groupCount: 3, rotationSeeding: 'balanced' };
+      return event;
+    };
+
+    /**
+     * Round 1 played with each group's first-listed player winning all three: the winners are p12,
+     * p11 and p10, and every other player ends 1 win, -6. Slot ratings are all 1000, so ties go by id.
+     */
+    const playedBalancedRoundOne = () =>
+      balanced({
+        rotationSlots: slotsFor(1, [
+          ['p12', 'p1', 'p6', 'p7'],
+          ['p11', 'p2', 'p5', 'p8'],
+          ['p10', 'p3', 'p4', 'p9'],
+        ]),
+        games: [
+          ...gamesFor(1, 0, ['p12', 'p1', 'p6', 'p7'], sweep),
+          ...gamesFor(1, 1, ['p11', 'p2', 'p5', 'p8'], sweep),
+          ...gamesFor(1, 2, ['p10', 'p3', 'p4', 'p9'], sweep),
+        ],
+      });
+
+    const writtenGroups = () => {
+      const slots = prisma.ongoingRotationSlot.create.mock.calls.map((call: any) => call[0].data);
+      return [0, 1, 2].map((groupIndex) =>
+        slots.filter((slot: any) => slot.groupIndex === groupIndex).map((slot: any) => slot.playerId),
+      );
+    };
+
+    it('deals round 1 into groups of equal strength', async () => {
+      load(balanced());
+
+      await service.generateSchedule('event-1', CURRENT_USER);
+
+      expect(writtenGroups()).toEqual([X, Y, Z]);
+    });
+
+    it('still deals a tiered ladder when the setting is tiered', async () => {
+      const event = balanced();
+      event.config.rotationSeeding = 'tiered';
+      load(event);
+
+      await service.generateSchedule('event-1', CURRENT_USER);
+
+      expect(writtenGroups()[0]).toEqual(['p1', 'p2', 'p3', 'p4']);
+    });
+
+    // Promote/relegate would have made group 1 = p12, p1, p11, p2 — the top two of groups 1 and 2.
+    it('builds round 2 from the overall order: winners and the best runner-up form the strongest group', async () => {
+      load(playedBalancedRoundOne());
+
+      await service.advanceRotationRound('event-1', CURRENT_USER);
+
+      expect(writtenGroups()).toEqual([
+        ['p10', 'p11', 'p12', 'p1'],
+        ['p2', 'p3', 'p4', 'p5'],
+        ['p6', 'p7', 'p8', 'p9'],
+      ]);
+    });
+
+    it('promotes and relegates as usual from round 2 on', async () => {
+      const groups = [
+        ['p10', 'p11', 'p12', 'p1'],
+        ['p2', 'p3', 'p4', 'p5'],
+        ['p6', 'p7', 'p8', 'p9'],
+      ];
+      const event = playedBalancedRoundOne();
+      event.rotationSlots = [...event.rotationSlots, ...slotsFor(2, groups)];
+      event.games = [...event.games, ...groups.flatMap((group, index) => gamesFor(2, index, group, sweep))];
+      load(event);
+
+      await service.advanceRotationRound('event-1', CURRENT_USER);
+
+      // Group 1 keeps its top two (p10, p1) and gains group 2's top two (p2, p3).
+      expect(writtenGroups()[0].slice().sort()).toEqual(['p1', 'p10', 'p2', 'p3']);
+    });
+
+    it('marks round 1 balanced and gives each player an overall place', async () => {
+      load(playedBalancedRoundOne());
+
+      const { rotation } = await service.findOne('event-1');
+      const round = rotation!.rounds[0];
+
+      expect(round.isBalanced).toBe(true);
+      const overall = round.groups
+        .flatMap((group) => group.standings)
+        .sort((one, two) => (one.overallPlace ?? 0) - (two.overallPlace ?? 0))
+        .map((row) => row.player.id);
+      expect(overall).toEqual(['p10', 'p11', 'p12', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9']);
+    });
+
+    it('treats a later round as a ladder, with no overall place', async () => {
+      const groups = [
+        ['p10', 'p11', 'p12', 'p1'],
+        ['p2', 'p3', 'p4', 'p5'],
+        ['p6', 'p7', 'p8', 'p9'],
+      ];
+      const event = playedBalancedRoundOne();
+      event.rotationSlots = [...event.rotationSlots, ...slotsFor(2, groups)];
+      load(event);
+
+      const { rotation } = await service.findOne('event-1');
+
+      expect(rotation!.rounds[1].isBalanced).toBe(false);
+      expect(rotation!.rounds[1].groups[0].standings[0]).not.toHaveProperty('overallPlace');
+    });
+
+    // A one-round balanced tournament has no strongest group, so the overall order is the result.
+    it('takes the final order from the overall places when the last round was balanced', async () => {
+      const event = playedBalancedRoundOne();
+      event.config.rotationRounds = 1;
+      load(event);
+
+      const { rotation } = await service.findOne('event-1');
+
+      expect(rotation!.isFinished).toBe(true);
+      expect(rotation!.finalStandings.map((row) => row.player.id)).toEqual([
+        'p10',
+        'p11',
+        'p12',
+        'p1',
+        'p2',
+        'p3',
+        'p4',
+        'p5',
+        'p6',
+        'p7',
+        'p8',
+        'p9',
+      ]);
+      expect(rotation!.finalStandings.map((row) => row.place)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      expect(rotation!.finalStandings[0]).not.toHaveProperty('overallPlace');
+    });
+  });
+
   describe('registration', () => {
     it('refuses a team: the scheme registers individual players', async () => {
       await expect(service.addTeam('event-1', { player1Id: 'p1', player2Id: 'p2' }, CURRENT_USER)).rejects.toThrow(
@@ -4163,6 +4317,52 @@ describe('OngoingService fullRotation config', () => {
     await updateWith({ groupCount: 2, qualifiersPerGroup: 2 });
 
     expect(prisma.ongoingEventConfig.upsert.mock.calls[0][0].update.qualifiersPerGroup).toBeNull();
+  });
+
+  it('stores how round 1 is formed', async () => {
+    await updateWith({ groupCount: 2, rotationSeeding: 'balanced' });
+
+    expect(prisma.ongoingEventConfig.upsert.mock.calls[0][0].update.rotationSeeding).toBe('balanced');
+  });
+
+  it('keeps the stored seeding when a request omits it', async () => {
+    prisma.ongoingEvent.findUnique = jest.fn(async () => {
+      const row: any = eventRow();
+      row.config = { ...row.config, rotationSeeding: 'balanced' };
+      return row;
+    });
+
+    await updateWith({ groupCount: 2 });
+
+    expect(prisma.ongoingEventConfig.upsert.mock.calls[0][0].update.rotationSeeding).toBe('balanced');
+  });
+
+  it('rejects an unknown seeding', async () => {
+    await expect(updateWith({ groupCount: 2, rotationSeeding: 'random' })).rejects.toThrow(
+      new BadRequestException('rotationSeeding must be one of: tiered, balanced'),
+    );
+  });
+
+  // Round 1 was formed one way; regrouping it by the other rule would not make sense.
+  it('refuses to change the seeding once round 1 exists', async () => {
+    prisma.ongoingEvent.findUnique = jest.fn(async () => {
+      const row: any = eventRow({
+        rotationSlots: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'].map((playerId, index) => ({
+          id: `s${index}`,
+          playerId,
+          round: 1,
+          groupIndex: index < 4 ? 0 : 1,
+          player: { id: playerId, name: playerId, avatar: null, playerStats: { rank: 1000 } },
+        })),
+      });
+      row.config = { ...row.config, scheme: 'fullRotation', groupCount: 2 };
+      return row;
+    });
+
+    await expect(updateWith({ groupCount: 2, rotationSeeding: 'balanced' })).rejects.toThrow(
+      /clear the schedule before changing how its groups are formed/,
+    );
+    expect(prisma.ongoingEventConfig.upsert).not.toHaveBeenCalled();
   });
 
   it('forces solo registration on, since players are the entry unit', async () => {
@@ -4952,6 +5152,7 @@ describe('OngoingService solo-only registration and rule toggles', () => {
       groupCount: 1,
       qualifiersPerGroup: null,
       rotationRounds: 3,
+      rotationSeeding: 'tiered',
       visibility: 'public',
       allowSoloRegistration: false,
       soloOnlyRegistration: false,
@@ -5383,6 +5584,7 @@ describe('OngoingService courts', () => {
       groupCount: 1,
       qualifiersPerGroup: null,
       rotationRounds: 3,
+      rotationSeeding: 'tiered',
       visibility: 'public',
       allowSoloRegistration: false,
       soloOnlyRegistration: false,

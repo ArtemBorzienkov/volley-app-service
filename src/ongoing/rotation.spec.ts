@@ -4,6 +4,10 @@ import {
   rotationFixtures,
   seedIntoGroups,
   type RotationGameResult,
+  isBalancedRound,
+  rankAcrossGroups,
+  regroupByOverallRank,
+  type RotationStandingRow,
 } from './rotation';
 
 describe('rotationFixtures', () => {
@@ -263,5 +267,149 @@ describe('applyPromotionRelegation', () => {
 
   it('rejects a group that does not hold four players', () => {
     expect(() => applyPromotionRelegation([['a1', 'a2', 'a3'], groupB])).toThrow(/must hold 4 players/);
+  });
+});
+
+// Twelve players rated 1200 down to 1090, p1 the strongest.
+const twelve = Array.from({ length: 12 }, (_, index) => ({ playerId: `p${index + 1}`, rating: 1200 - index * 10 }));
+const sum = (group: string[]) =>
+  group.reduce((total, id) => total + (twelve.find((player) => player.playerId === id)?.rating ?? 0), 0);
+
+describe('seedIntoGroups — balanced', () => {
+  // The snake: 1-2-3 into groups 1-2-3, 4-5-6 into groups 3-2-1, and so on.
+  it('deals three groups in a snake, one player of every band each', () => {
+    expect(seedIntoGroups(twelve, 3, 'balanced')).toEqual([
+      ['p1', 'p6', 'p7', 'p12'],
+      ['p2', 'p5', 'p8', 'p11'],
+      ['p3', 'p4', 'p9', 'p10'],
+    ]);
+  });
+
+  it('deals two groups in a snake', () => {
+    expect(seedIntoGroups(twelve.slice(0, 8), 2, 'balanced')).toEqual([
+      ['p1', 'p4', 'p5', 'p8'],
+      ['p2', 'p3', 'p6', 'p7'],
+    ]);
+  });
+
+  // The point of the mode: with evenly spaced ratings every group's total is the same.
+  it('gives every group the same total rating for evenly spaced ratings', () => {
+    const totals = seedIntoGroups(twelve, 3, 'balanced').map(sum);
+
+    expect(new Set(totals).size).toBe(1);
+  });
+
+  it('puts exactly one of the top three in each group', () => {
+    const groups = seedIntoGroups(twelve, 3, 'balanced');
+
+    expect(groups.map((group) => group.filter((id) => ['p1', 'p2', 'p3'].includes(id)).length)).toEqual([1, 1, 1]);
+  });
+
+  it('keeps the tiered ladder as the default', () => {
+    expect(seedIntoGroups(twelve, 3)).toEqual(seedIntoGroups(twelve, 3, 'tiered'));
+    expect(seedIntoGroups(twelve, 3)[0]).toEqual(['p1', 'p2', 'p3', 'p4']);
+  });
+
+  it('ignores the input order and breaks rating ties by id', () => {
+    const tied = twelve.map((player) => ({ ...player, rating: 1000 }));
+
+    expect(seedIntoGroups(tied.slice().reverse(), 3, 'balanced')).toEqual(seedIntoGroups(tied, 3, 'balanced'));
+  });
+
+  it('still refuses a field that does not fill the groups', () => {
+    expect(() => seedIntoGroups(twelve.slice(0, 11), 3, 'balanced')).toThrow(/exactly 12 players/);
+  });
+});
+
+const row = (playerId: string, wins: number, pointsDiff: number, rating = 1000): RotationStandingRow => ({
+  playerId,
+  rating,
+  played: 3,
+  wins,
+  losses: 3 - wins,
+  pointsFor: 60,
+  pointsAgainst: 60 - pointsDiff,
+  pointsDiff,
+});
+
+describe('rankAcrossGroups', () => {
+  // Group A's runner-up has more wins than group B's winner, yet every winner still comes first.
+  it('puts every group winner before any runner-up', () => {
+    const groups = [
+      [row('a1', 3, 20), row('a2', 2, 5), row('a3', 1, -5), row('a4', 0, -20)],
+      [row('b1', 2, 2), row('b2', 1, 1), row('b3', 1, 0), row('b4', 1, -3)],
+    ];
+
+    expect(rankAcrossGroups(groups).map((r) => r.playerId)).toEqual(['a1', 'b1', 'a2', 'b2', 'b3', 'a3', 'b4', 'a4']);
+  });
+
+  it('orders the same place by wins, then point difference', () => {
+    const groups = [
+      [row('a1', 2, 10), row('a2', 1, 0), row('a3', 1, 0), row('a4', 1, 0)],
+      [row('b1', 3, 4), row('b2', 1, 0), row('b3', 1, 0), row('b4', 1, 0)],
+      [row('c1', 2, 15), row('c2', 1, 0), row('c3', 1, 0), row('c4', 1, 0)],
+    ];
+
+    expect(
+      rankAcrossGroups(groups)
+        .slice(0, 3)
+        .map((r) => r.playerId),
+    ).toEqual(['b1', 'c1', 'a1']);
+  });
+
+  // Same rule as inside a group: matching the margin is the better result for the lower-rated player.
+  it('gives a full tie to the lower-rated player, then to the id', () => {
+    const groups = [
+      [row('a1', 2, 5, 1100), row('a2', 1, 0), row('a3', 1, 0), row('a4', 1, 0)],
+      [row('b1', 2, 5, 1000), row('b2', 1, 0), row('b3', 1, 0), row('b4', 1, 0)],
+    ];
+
+    expect(rankAcrossGroups(groups)[0].playerId).toBe('b1');
+    expect(
+      rankAcrossGroups(groups)
+        .slice(2, 4)
+        .map((r) => r.playerId),
+    ).toEqual(['a2', 'b2']);
+  });
+});
+
+describe('regroupByOverallRank', () => {
+  it('forms the strongest group from the best four overall, and so on down', () => {
+    const groups = [
+      [row('a1', 3, 20), row('a2', 2, 5), row('a3', 1, -5), row('a4', 0, -20)],
+      [row('b1', 3, 10), row('b2', 2, 4), row('b3', 1, -2), row('b4', 0, -12)],
+      [row('c1', 2, 8), row('c2', 2, 3), row('c3', 1, -1), row('c4', 1, -10)],
+    ];
+
+    // Overall: a1 b1 c1 a2 | b2 c2 c3 b3 | a3 c4 b4 a4 — the winners and the best runner-up lead.
+    expect(regroupByOverallRank(groups)).toEqual([
+      ['a1', 'b1', 'c1', 'a2'],
+      ['b2', 'c2', 'c3', 'b3'],
+      ['a3', 'c4', 'b4', 'a4'],
+    ]);
+  });
+
+  it('keeps every player exactly once', () => {
+    const groups = [0, 1, 2].map((g) => [0, 1, 2, 3].map((p) => row(`g${g}p${p}`, 3 - p, 10 - p * 5 + g)));
+
+    const regrouped = regroupByOverallRank(groups).flat();
+    expect(regrouped.slice().sort()).toEqual(
+      groups
+        .flat()
+        .map((r) => r.playerId)
+        .sort(),
+    );
+  });
+
+  it('refuses a group that is not four strong', () => {
+    expect(() => regroupByOverallRank([[row('a', 1, 0)], [row('b', 1, 0)]])).toThrow(/must hold 4/);
+  });
+});
+
+describe('isBalancedRound', () => {
+  it('is only round 1 of a balanced tournament', () => {
+    expect(isBalancedRound('balanced', 1)).toBe(true);
+    expect(isBalancedRound('balanced', 2)).toBe(false);
+    expect(isBalancedRound('tiered', 1)).toBe(false);
   });
 });
