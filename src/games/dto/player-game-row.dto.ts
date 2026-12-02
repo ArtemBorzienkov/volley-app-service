@@ -24,3 +24,20 @@ export class PlayerGamesResponseDto {
   games: PlayerGameRowDto[];
   total: number;
 }
+
+export class PlayerRelationRecordDto {
+  games: number;
+  wins: number;
+  losses: number;
+  /** Equal points — neither side won. */
+  draws: number;
+  pointsFor: number;
+  pointsAgainst: number;
+}
+
+/** The page player's record with one other player, alongside them and against them. */
+export class PlayerRelationDto {
+  player: PlayerGameRowPlayerDto;
+  asPartner: PlayerRelationRecordDto;
+  asOpponent: PlayerRelationRecordDto;
+}

@@ -4,7 +4,7 @@ import { CreateGameDto } from './dto/create-game.dto';
 import { UpdateGameDto } from './dto/update-game.dto';
 import { GameResponseDto } from './dto/game-response.dto';
 import { GamesQueryDto } from './dto/games-query.dto';
-import { PlayerGamesResponseDto } from './dto/player-game-row.dto';
+import { PlayerGamesResponseDto, PlayerRelationDto } from './dto/player-game-row.dto';
 
 @Controller('games')
 export class GamesController {
@@ -31,6 +31,11 @@ export class GamesController {
     const skipNumber = skip ? parseInt(skip, 10) : 0;
     const takeNumber = take ? parseInt(take, 10) : 100;
     return this.gamesService.getPlayerGames(playerId, skipNumber, takeNumber);
+  }
+
+  @Get('player/:playerId/relations')
+  async getPlayerRelations(@Param('playerId') playerId: string): Promise<PlayerRelationDto[]> {
+    return this.gamesService.getPlayerRelations(playerId);
   }
 
   @Get(':id')

@@ -3,7 +3,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateGameDto } from './dto/create-game.dto';
 import { UpdateGameDto } from './dto/update-game.dto';
 import { GameResponseDto } from './dto/game-response.dto';
-import { PlayerGameRowDto, PlayerGamesResponseDto } from './dto/player-game-row.dto';
+import { PlayerGameRowDto, PlayerGamesResponseDto, PlayerRelationDto } from './dto/player-game-row.dto';
+import { computePlayerRelations } from './player-relations';
 
 // Anonymity is a property of the linked account, so a published game row carries it per player.
 const GAME_PLAYER_SELECT = {
@@ -58,6 +59,52 @@ export class GamesService {
       games: games.map((game) => this.mapToPlayerGameRow(game, playerId)),
       total,
     };
+  }
+
+  /**
+   * The player's record with everyone they have shared a game with — as a partner and as an opponent —
+   * most games together first. Built from every game the player is in, so it is never paginated.
+   */
+  async getPlayerRelations(playerId: string): Promise<PlayerRelationDto[]> {
+    const games = await this.prisma.game.findMany({
+      where: {
+        OR: [
+          { team1Player1Id: playerId },
+          { team1Player2Id: playerId },
+          { team2Player1Id: playerId },
+          { team2Player2Id: playerId },
+        ],
+      },
+      include: {
+        team1Player1: { select: GAME_PLAYER_SELECT },
+        team1Player2: { select: GAME_PLAYER_SELECT },
+        team2Player1: { select: GAME_PLAYER_SELECT },
+        team2Player2: { select: GAME_PLAYER_SELECT },
+      },
+    });
+
+    const playersById = new Map<string, ReturnType<typeof mapGamePlayer>>();
+    for (const game of games) {
+      for (const player of [game.team1Player1, game.team1Player2, game.team2Player1, game.team2Player2]) {
+        playersById.set(player.id, mapGamePlayer(player));
+      }
+    }
+
+    const relations = computePlayerRelations(
+      playerId,
+      games.map((game) => ({
+        team1: [game.team1Player1Id, game.team1Player2Id],
+        team2: [game.team2Player1Id, game.team2Player2Id],
+        team1Points: game.team1Points,
+        team2Points: game.team2Points,
+      })),
+    );
+
+    return relations.map(({ playerId: otherId, asPartner, asOpponent }) => ({
+      player: playersById.get(otherId) as ReturnType<typeof mapGamePlayer>,
+      asPartner,
+      asOpponent,
+    }));
   }
 
   private mapToPlayerGameRow(game: any, playerId: string): PlayerGameRowDto {

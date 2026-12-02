@@ -221,6 +221,7 @@ Base URL = the service origin (`http://localhost:3000` in dev,
 | `POST` | `/games` | Create a standalone game (updates player stats; **does not** update ratings — see caveats). |
 | `GET` | `/games?limit=` | Latest games (default 200 via controller) + `allGamesCount`. |
 | `GET` | `/games/player/:playerId?skip=&take=` | Paginated per‑player feed, oriented so the requested player is always Team 1 / Player 1; includes `rankChange` and `newRating` from the rank chain. |
+| `GET` | `/games/player/:playerId/relations` | The player's record with everyone they have shared a game with: `asPartner` and `asOpponent`, each `{ games, wins, losses, draws, pointsFor, pointsAgainst }`, most games together first. Computed by `computePlayerRelations` in `src/games/player-relations.ts`; equal points count as a draw. |
 | `GET` | `/games/:id` | One game. |
 | `PATCH` | `/games/:id` | Update a game (reverts and re‑applies player stats; **does not** recompute ratings). |
 | `DELETE` | `/games/:id` | Delete a game (reverts player stats). |
