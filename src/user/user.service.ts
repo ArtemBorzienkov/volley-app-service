@@ -102,6 +102,11 @@ export class UserService {
     return this.prisma.user.findUnique({ where: { email } });
   }
 
+  // Google returns a lowercased address, while accounts keep the case they were registered with.
+  findByEmailIgnoringCase(email: string): Promise<UserRecord | null> {
+    return this.prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } });
+  }
+
   findById(id: string): Promise<UserRecord | null> {
     return this.prisma.user.findUnique({ where: { id } });
   }

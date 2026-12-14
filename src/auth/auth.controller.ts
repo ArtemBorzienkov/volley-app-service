@@ -15,6 +15,7 @@ import { JwtService } from '@nestjs/jwt';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { LogInDto } from './dto/log-in.dto';
+import { GoogleLogInDto } from './dto/google-log-in.dto';
 import { ACCESS_TOKEN_COOKIE, accessTokenCookieOptions, isProductionEnv, JwtAuthGuard } from '../auth-guards';
 import type { AuthedRequest, JwtPayload } from '../auth-guards';
 
@@ -35,6 +36,17 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async logIn(@Body() dto: LogInDto, @Res({ passthrough: true }) res: Response): Promise<{ success: true }> {
     const { accessToken } = await this.authService.logIn(dto);
+    res.cookie(ACCESS_TOKEN_COOKIE, accessToken, accessTokenCookieOptions(this.isProduction));
+    return { success: true };
+  }
+
+  @Post('google')
+  @HttpCode(HttpStatus.OK)
+  async logInWithGoogle(
+    @Body() dto: GoogleLogInDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ success: true }> {
+    const { accessToken } = await this.authService.logInWithGoogle(dto.credential);
     res.cookie(ACCESS_TOKEN_COOKIE, accessToken, accessTokenCookieOptions(this.isProduction));
     return { success: true };
   }

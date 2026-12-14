@@ -269,6 +269,7 @@ female‑only and male‑only sub‑lists, each independently re‑ranked 1..N.
 | `POST` | `/user` | Sign up. Requires `acceptDataProcessing: true`; optional `telegramNickname` and `isAnonymous`. Links an existing `playerId` **or** creates a `newPlayer`, never both. The frontend's sign-up form does **not** offer `isAnonymous` — the flag is set out of band (see [Player anonymity](#player-anonymity--a-display-flag-not-stored-anonymisation)). |
 | `GET` | `/user/me` | The signed-in account. |
 | `POST` | `/auth/log-in` | Sets the `access_token` cookie. |
+| `POST` | `/auth/google` | Body `{ credential }`, a Google ID token from Google Identity Services. Verified with Google's tokeninfo endpoint (`aud` must be `GOOGLE_CLIENT_ID`, email verified); signs in to the existing account with that email, case-insensitively, and sets the same cookie. 404 when no account uses the email — Google sign-in does not create accounts. 503 until `GOOGLE_CLIENT_ID` is set. |
 | `POST` | `/auth/log-out` | Clears it, idempotently. |
 
 ```jsonc
@@ -647,6 +648,7 @@ npm run prisma:studio  # browse the DB in Prisma Studio
 |----------|---------|
 | `DATABASE_URL` | PostgreSQL connection string (used by Prisma). |
 | `JWT_SECRET` | Secret used to sign/verify JWTs for the auth endpoints (`/auth/*`, `GET /user/me`). Falls back to a dev-only default when unset — a deployed process (`NODE_ENV` = `production` or `prod`) refuses to boot without it. |
+| `GOOGLE_CLIENT_ID` | OAuth client ID from Google Cloud Console, the same one the UI uses. Unset = Google sign-in answers 503. |
 
 `.env` ships with a remote database URL and a commented‑out localhost alternative.
 Swap them depending on whether you want to develop against a local or shared DB.

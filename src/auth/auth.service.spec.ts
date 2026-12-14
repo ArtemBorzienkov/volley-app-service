@@ -1,4 +1,5 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -10,12 +11,24 @@ jest.mock('bcrypt');
 
 describe('AuthService', () => {
   let service: AuthService;
-  let userService: { findByEmail: jest.Mock; findById: jest.Mock; updateLastVisit: jest.Mock };
+  let userService: {
+    findByEmail: jest.Mock;
+    findByEmailIgnoringCase: jest.Mock;
+    findById: jest.Mock;
+    updateLastVisit: jest.Mock;
+  };
+  let config: { get: jest.Mock };
   let jwtService: { signAsync: jest.Mock };
   let tokenBlocklist: { revoke: jest.Mock };
 
   beforeEach(async () => {
-    userService = { findByEmail: jest.fn(), findById: jest.fn(), updateLastVisit: jest.fn() };
+    userService = {
+      findByEmail: jest.fn(),
+      findByEmailIgnoringCase: jest.fn(),
+      findById: jest.fn(),
+      updateLastVisit: jest.fn(),
+    };
+    config = { get: jest.fn((key: string) => (key === 'GOOGLE_CLIENT_ID' ? 'client-1' : undefined)) };
     jwtService = { signAsync: jest.fn() };
     tokenBlocklist = { revoke: jest.fn() };
 
@@ -25,6 +38,7 @@ describe('AuthService', () => {
         { provide: UserService, useValue: userService },
         { provide: JwtService, useValue: jwtService },
         { provide: TokenBlocklistService, useValue: tokenBlocklist },
+        { provide: ConfigService, useValue: config },
       ],
     }).compile();
 
@@ -98,6 +112,93 @@ describe('AuthService', () => {
       service.logOut({ sub: 'user-1', email: 'jane@example.com', role: 'player', jti: 'jti-1', iat: 0, exp: 0 });
 
       expect(tokenBlocklist.revoke).toHaveBeenCalledWith('jti-1');
+    });
+  });
+
+  describe('logInWithGoogle', () => {
+    const user = { id: 'user-1', email: 'Jane@Example.com', password: 'hashed', role: 'player' };
+    const tokenInfo = (over: Record<string, unknown> = {}) => ({
+      aud: 'client-1',
+      iss: 'https://accounts.google.com',
+      email: 'jane@example.com',
+      email_verified: 'true',
+      ...over,
+    });
+    const googleAnswers = (status: number, body: unknown) =>
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: status === 200, json: async () => body } as Response);
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('signs in to the account with the verified Google email, whatever its case', async () => {
+      const fetchSpy = googleAnswers(200, tokenInfo());
+      userService.findByEmailIgnoringCase.mockResolvedValue(user);
+      jwtService.signAsync.mockResolvedValue('token-g');
+
+      const result = await service.logInWithGoogle('id-token');
+
+      expect(fetchSpy).toHaveBeenCalledWith('https://oauth2.googleapis.com/tokeninfo?id_token=id-token');
+      expect(userService.findByEmailIgnoringCase).toHaveBeenCalledWith('jane@example.com');
+      expect(userService.updateLastVisit).toHaveBeenCalledWith('user-1');
+      expect(jwtService.signAsync).toHaveBeenCalledWith(
+        { sub: 'user-1', email: 'Jane@Example.com', role: 'player' },
+        { jwtid: expect.any(String) },
+      );
+      expect(result).toEqual({ accessToken: 'token-g' });
+    });
+
+    it('accepts the issuer without the scheme too', async () => {
+      googleAnswers(200, tokenInfo({ iss: 'accounts.google.com' }));
+      userService.findByEmailIgnoringCase.mockResolvedValue(user);
+      jwtService.signAsync.mockResolvedValue('token-g');
+
+      await expect(service.logInWithGoogle('id-token')).resolves.toEqual({ accessToken: 'token-g' });
+    });
+
+    // A token Google minted for another site must not open an account here.
+    it.each([
+      ['another app', { aud: 'someone-else' }],
+      ['an unverified email', { email_verified: 'false' }],
+      ['a foreign issuer', { iss: 'https://evil.example' }],
+      ['no email', { email: undefined }],
+    ])('refuses a token for %s', async (_case, over) => {
+      googleAnswers(200, tokenInfo(over));
+
+      await expect(service.logInWithGoogle('id-token')).rejects.toThrow(
+        new UnauthorizedException('Invalid Google sign-in'),
+      );
+      expect(jwtService.signAsync).not.toHaveBeenCalled();
+    });
+
+    // Google can answer an outage with an HTML page; that must read as a failed sign-in, not a crash.
+    it('refuses cleanly when Google does not answer with token info', async () => {
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: false,
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      } as unknown as Response);
+
+      await expect(service.logInWithGoogle('id-token')).rejects.toThrow(
+        new UnauthorizedException('Invalid Google sign-in'),
+      );
+      expect(userService.findByEmailIgnoringCase).not.toHaveBeenCalled();
+    });
+
+    // Creating an account still needs a player and consent, which only the sign-up form collects.
+    it('does not create an account for an unknown email', async () => {
+      googleAnswers(200, tokenInfo());
+      userService.findByEmailIgnoringCase.mockResolvedValue(null);
+
+      await expect(service.logInWithGoogle('id-token')).rejects.toThrow(NotFoundException);
+      expect(jwtService.signAsync).not.toHaveBeenCalled();
+    });
+
+    it('is unavailable until GOOGLE_CLIENT_ID is set, without asking Google', async () => {
+      config.get.mockReturnValue(undefined);
+      const fetchSpy = googleAnswers(200, tokenInfo());
+
+      await expect(service.logInWithGoogle('id-token')).rejects.toThrow(ServiceUnavailableException);
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
   });
 });

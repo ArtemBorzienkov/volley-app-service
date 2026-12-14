@@ -50,7 +50,7 @@ jobs:
           docker pull artemborzienkov/volley-app-service:${{ github.run_id }} &&
           (docker stop volley-app-service || true) &&
           (docker rm volley-app-service || true) &&
-          docker run -d --name volley-app-service -p 3000:3000 -e NODE_ENV=prod -e DATABASE_URL=${{ secrets.DB_URL }} -e JWT_SECRET=${{ secrets.JWT_SECRET }} artemborzienkov/volley-app-service:${{ github.run_id }} &&
+          docker run -d --name volley-app-service -p 3000:3000 -e NODE_ENV=prod -e DATABASE_URL=${{ secrets.DB_URL }} -e JWT_SECRET=${{ secrets.JWT_SECRET }} -e GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }} artemborzienkov/volley-app-service:${{ github.run_id }} &&
           # The image the old container ran is unused now; remove it and any dangling build cache.
           docker image prune -a -f &&
           docker builder prune -f &&
