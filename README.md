@@ -269,7 +269,8 @@ female‑only and male‑only sub‑lists, each independently re‑ranked 1..N.
 | `POST` | `/user` | Sign up. Requires `acceptDataProcessing: true`; optional `telegramNickname` and `isAnonymous`. Links an existing `playerId` **or** creates a `newPlayer`, never both. The frontend's sign-up form does **not** offer `isAnonymous` — the flag is set out of band (see [Player anonymity](#player-anonymity--a-display-flag-not-stored-anonymisation)). |
 | `GET` | `/user/me` | The signed-in account. |
 | `POST` | `/auth/log-in` | Sets the `access_token` cookie. |
-| `POST` | `/auth/google` | Body `{ credential }`, a Google ID token from Google Identity Services. Verified with Google's tokeninfo endpoint (`aud` must be `GOOGLE_CLIENT_ID`, email verified); signs in to the existing account with that email, case-insensitively, and sets the same cookie. 404 when no account uses the email — Google sign-in does not create accounts. 503 until `GOOGLE_CLIENT_ID` is set. |
+| `POST` | `/auth/google` | Body `{ credential }`, a Google ID token from Google Identity Services. Verified with Google's tokeninfo endpoint (`aud` must be `GOOGLE_CLIENT_ID`, email verified); signs in to the existing account with that email, case-insensitively, and sets the same cookie. 404 when no account uses the email: the client then calls `/auth/google/sign-up` with the same token. 503 until `GOOGLE_CLIENT_ID` is set. |
+| `POST` | `/auth/google/sign-up` | Body `{ credential, acceptDataProcessing, playerId \| newPlayer }`. Creates the account for the verified Google email through the same rules as `POST /user` (consent required, exactly one player choice, 409 if that player is linked already), with a random password nobody knows, then sets the cookie. Signs in instead if the email already has an account. |
 | `POST` | `/auth/log-out` | Clears it, idempotently. |
 
 ```jsonc

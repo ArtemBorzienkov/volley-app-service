@@ -16,6 +16,7 @@ import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { LogInDto } from './dto/log-in.dto';
 import { GoogleLogInDto } from './dto/google-log-in.dto';
+import { GoogleSignUpDto } from './dto/google-sign-up.dto';
 import { ACCESS_TOKEN_COOKIE, accessTokenCookieOptions, isProductionEnv, JwtAuthGuard } from '../auth-guards';
 import type { AuthedRequest, JwtPayload } from '../auth-guards';
 
@@ -47,6 +48,17 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<{ success: true }> {
     const { accessToken } = await this.authService.logInWithGoogle(dto.credential);
+    res.cookie(ACCESS_TOKEN_COOKIE, accessToken, accessTokenCookieOptions(this.isProduction));
+    return { success: true };
+  }
+
+  @Post('google/sign-up')
+  @HttpCode(HttpStatus.OK)
+  async signUpWithGoogle(
+    @Body() dto: GoogleSignUpDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ success: true }> {
+    const { accessToken } = await this.authService.signUpWithGoogle(dto);
     res.cookie(ACCESS_TOKEN_COOKIE, accessToken, accessTokenCookieOptions(this.isProduction));
     return { success: true };
   }

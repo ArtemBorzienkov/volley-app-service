@@ -1,4 +1,9 @@
-import { NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  NotFoundException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
@@ -16,6 +21,7 @@ describe('AuthService', () => {
     findByEmailIgnoringCase: jest.Mock;
     findById: jest.Mock;
     updateLastVisit: jest.Mock;
+    createUser: jest.Mock;
   };
   let config: { get: jest.Mock };
   let jwtService: { signAsync: jest.Mock };
@@ -27,6 +33,7 @@ describe('AuthService', () => {
       findByEmailIgnoringCase: jest.fn(),
       findById: jest.fn(),
       updateLastVisit: jest.fn(),
+      createUser: jest.fn(),
     };
     config = { get: jest.fn((key: string) => (key === 'GOOGLE_CLIENT_ID' ? 'client-1' : undefined)) };
     jwtService = { signAsync: jest.fn() };
@@ -184,7 +191,7 @@ describe('AuthService', () => {
       expect(userService.findByEmailIgnoringCase).not.toHaveBeenCalled();
     });
 
-    // Creating an account still needs a player and consent, which only the sign-up form collects.
+    // Logging in never creates an account: that needs a player and consent, sent to signUpWithGoogle.
     it('does not create an account for an unknown email', async () => {
       googleAnswers(200, tokenInfo());
       userService.findByEmailIgnoringCase.mockResolvedValue(null);
@@ -199,6 +206,104 @@ describe('AuthService', () => {
 
       await expect(service.logInWithGoogle('id-token')).rejects.toThrow(ServiceUnavailableException);
       expect(fetchSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('signUpWithGoogle', () => {
+    const tokenInfo = {
+      aud: 'client-1',
+      iss: 'https://accounts.google.com',
+      email: 'jane@example.com',
+      email_verified: 'true',
+    };
+    const googleAnswers = (ok: boolean, body: unknown) =>
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok, json: async () => body } as Response);
+    const dto = { credential: 'id-token', acceptDataProcessing: true, newPlayer: { name: 'Jane', gender: 'female' } };
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('creates the account for the email Google verified, with the chosen player and consent, then signs in', async () => {
+      googleAnswers(true, tokenInfo);
+      userService.findByEmailIgnoringCase.mockResolvedValue(null);
+      userService.createUser.mockResolvedValue({ id: 'user-2', email: 'jane@example.com', role: 'player' });
+      jwtService.signAsync.mockResolvedValue('token-new');
+
+      const result = await service.signUpWithGoogle(dto);
+
+      expect(userService.createUser).toHaveBeenCalledWith({
+        email: 'jane@example.com',
+        password: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        acceptDataProcessing: true,
+        playerId: undefined,
+        newPlayer: { name: 'Jane', gender: 'female' },
+      });
+      expect(jwtService.signAsync).toHaveBeenCalledWith(
+        { sub: 'user-2', email: 'jane@example.com', role: 'player' },
+        { jwtid: expect.any(String) },
+      );
+      expect(result).toEqual({ accessToken: 'token-new' });
+    });
+
+    it('gives each Google account a different random password', async () => {
+      googleAnswers(true, tokenInfo);
+      userService.findByEmailIgnoringCase.mockResolvedValue(null);
+      userService.createUser.mockResolvedValue({ id: 'user-2', email: 'jane@example.com', role: 'player' });
+
+      await service.signUpWithGoogle(dto);
+      await service.signUpWithGoogle(dto);
+
+      const [first, second] = userService.createUser.mock.calls.map(([arg]) => arg.password);
+      expect(first).not.toEqual(second);
+    });
+
+    // createUser is where consent and the player link are enforced, so both must reach it as sent.
+    it('hands a refused consent and a picked player to createUser unchanged', async () => {
+      googleAnswers(true, tokenInfo);
+      userService.findByEmailIgnoringCase.mockResolvedValue(null);
+      userService.createUser.mockRejectedValue(new BadRequestException('consent'));
+
+      await expect(
+        service.signUpWithGoogle({ credential: 'id-token', acceptDataProcessing: false, playerId: 'player-7' }),
+      ).rejects.toThrow(BadRequestException);
+      expect(userService.createUser).toHaveBeenCalledWith(
+        expect.objectContaining({ acceptDataProcessing: false, playerId: 'player-7', newPlayer: undefined }),
+      );
+      expect(jwtService.signAsync).not.toHaveBeenCalled();
+    });
+
+    // A double submit must not fail or create a second account for the same person.
+    it('signs in to the existing account instead of creating another', async () => {
+      googleAnswers(true, tokenInfo);
+      userService.findByEmailIgnoringCase.mockResolvedValue({
+        id: 'user-1',
+        email: 'Jane@Example.com',
+        role: 'player',
+      });
+      jwtService.signAsync.mockResolvedValue('token-old');
+
+      await expect(service.signUpWithGoogle(dto)).resolves.toEqual({ accessToken: 'token-old' });
+      expect(userService.createUser).not.toHaveBeenCalled();
+    });
+
+    it('creates nothing for a token Google rejects', async () => {
+      googleAnswers(false, { error: 'invalid_token' });
+
+      await expect(service.signUpWithGoogle(dto)).rejects.toThrow(UnauthorizedException);
+      expect(userService.createUser).not.toHaveBeenCalled();
+    });
+
+    it('creates nothing for a token minted for another app', async () => {
+      googleAnswers(true, { ...tokenInfo, aud: 'someone-else' });
+
+      await expect(service.signUpWithGoogle(dto)).rejects.toThrow(UnauthorizedException);
+      expect(userService.createUser).not.toHaveBeenCalled();
+    });
+
+    it('is unavailable until GOOGLE_CLIENT_ID is set', async () => {
+      config.get.mockReturnValue(undefined);
+
+      await expect(service.signUpWithGoogle(dto)).rejects.toThrow(ServiceUnavailableException);
+      expect(userService.createUser).not.toHaveBeenCalled();
     });
   });
 });

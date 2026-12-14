@@ -5,6 +5,7 @@ import { randomUUID } from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { UserService } from '../user/user.service';
 import { LogInDto } from './dto/log-in.dto';
+import { GoogleSignUpDto } from './dto/google-sign-up.dto';
 import { JwtPayload, TokenBlocklistService } from '../auth-guards';
 
 @Injectable()
@@ -31,17 +32,11 @@ export class AuthService {
   }
 
   /**
-   * Sign in with a Google ID token from Google Identity Services. Only signs in to an account that
-   * already exists for the verified Google email — creating one still needs the sign-up form (a
-   * linked player and data-processing consent).
+   * Sign in with a Google ID token from Google Identity Services, to the account that already exists
+   * for the verified Google email. 404 sends the client to `signUpWithGoogle` with the same token.
    */
   async logInWithGoogle(credential: string): Promise<{ accessToken: string }> {
-    const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID');
-    if (!clientId) {
-      throw new ServiceUnavailableException('Google sign-in is not configured');
-    }
-
-    const email = await this.verifiedGoogleEmail(credential, clientId);
+    const email = await this.verifiedGoogleEmail(credential);
     const user = await this.userService.findByEmailIgnoringCase(email);
     if (!user) {
       throw new NotFoundException('No account uses this Google email; sign up first');
@@ -50,9 +45,34 @@ export class AuthService {
     return this.issueToken(user);
   }
 
+  /** Create the account for a Google email that has none, linked to a picked or new player. */
+  async signUpWithGoogle(dto: GoogleSignUpDto): Promise<{ accessToken: string }> {
+    const email = await this.verifiedGoogleEmail(dto.credential);
+    // A double submit or a second tab: the account is already theirs, so sign in instead of failing.
+    const existing = await this.userService.findByEmailIgnoringCase(email);
+    if (existing) {
+      return this.issueToken(existing);
+    }
+
+    const user = await this.userService.createUser({
+      email,
+      // Nobody types a password for a Google account; an unguessable random one keeps the column required.
+      password: randomUUID(),
+      acceptDataProcessing: dto.acceptDataProcessing,
+      playerId: dto.playerId,
+      newPlayer: dto.newPlayer,
+    });
+    return this.issueToken(user);
+  }
+
   // shortcut: Google's tokeninfo endpoint checks signature and expiry for us — fine at this traffic;
   // switch to google-auth-library's verifyIdToken if sign-ins grow into the thousands a day.
-  private async verifiedGoogleEmail(credential: string, clientId: string): Promise<string> {
+  private async verifiedGoogleEmail(credential: string): Promise<string> {
+    const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID');
+    if (!clientId) {
+      throw new ServiceUnavailableException('Google sign-in is not configured');
+    }
+
     const response = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
     if (!response.ok) {
       throw new UnauthorizedException('Invalid Google sign-in');
